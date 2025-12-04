@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Groq Voice Assistant</title>
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            background: #0d1117;
+            color: #fff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        .container {
+            width: 400px;
+            padding: 30px;
+            background: #161b22;
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+            text-align: center;
+        }
+
+        h2 {
+            margin-top: 0;
+            color: #58a6ff;
+        }
+
+        p {
+            color: #8b949e;
+            margin-bottom: 25px;
+        }
+
+        button {
+            background: #238636;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            width: 100%;
+            transition: 0.2s;
+        }
+
+        button:hover {
+            background: #2ea043;
+        }
+
+        button:disabled {
+            background: #30363d;
+            color: #8b949e;
+            cursor: not-allowed;
+        }
+
+        .status {
+            margin-top: 20px;
+            font-size: 14px;
+            color: #8b949e;
+            min-height: 20px;
+        }
+
+        /* Visualizers */
+        .vis-container {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 20px;
+            gap: 10px;
+        }
+
+        .vis-box {
+            flex: 1;
+            background: #0d1117;
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #30363d;
+        }
+
+        .vis-label {
+            font-size: 12px;
+            color: #8b949e;
+            display: block;
+            margin-bottom: 5px;
+        }
+
+        .bar {
+            height: 8px;
+            background: #30363d;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+
+        .fill {
+            height: 100%;
+            width: 0%;
+            transition: width 0.1s linear;
+        }
+
+        #mic-fill {
+            background: #58a6ff;
+        }
+
+        #agent-fill {
+            background: #238636;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="container">
+        <h2>Groq Voice Assistant</h2>
+        <p>Powered by Llama 3, Whisper & LiveKit</p>
+
+        <button id="connectBtn">Start Conversation</button>
+        <div class="status" id="status">Ready to connect</div>
+
+        <div class="vis-container">
+            <div class="vis-box">
+                <span class="vis-label">🎤 Your Mic</span>
+                <div class="bar">
+                    <div id="mic-fill" class="fill"></div>
+                </div>
+            </div>
+            <div class="vis-box">
+                <span class="vis-label">🤖 Agent Audio</span>
+                <div class="bar">
+                    <div id="agent-fill" class="fill"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const connectBtn = document.getElementById('connectBtn');
+        const statusDiv = document.getElementById('status');
+        const micFill = document.getElementById('mic-fill');
+        const agentFill = document.getElementById('agent-fill');
+        let room;
+
+        // Helper to animate volume bars
+        function attachVisualizer(track, element) {
+            const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            const src = audioContext.createMediaStreamSource(track.mediaStream);
+            const analyzer = audioContext.createAnalyser();
+            analyzer.fftSize = 64;
+            src.connect(analyzer);
+            const data = new Uint8Array(analyzer.frequencyBinCount);
+
+            function render() {
+                if (audioContext.state === 'suspended') audioContext.resume();
+                analyzer.getByteFrequencyData(data);
+                let sum = 0;
+                for (let i = 0; i < data.length; i++) sum += data[i];
+                let avg = sum / data.length;
+                element.style.width = Math.min(100, avg * 2) + "%";
+                requestAnimationFrame(render);
+            }
+            render();
+        }
+
+        connectBtn.onclick = async () => {
+            connectBtn.disabled = true;
+            statusDiv.innerText = "Getting Token...";
+
+            try {
+                // 1. Get Token
+                const resp = await fetch('http://localhost:8000/getToken');
+                const data = await resp.json();
+                if (!data.token) throw new Error("No token received");
+
+                statusDiv.innerText = "Connecting to Room...";
+
+                // 2. Connect to LiveKit
+                room = new LivekitClient.Room({ adaptiveStream: true, dynacast: true });
+
+                // Handle Agent Audio
+                room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+                    if (track.kind === 'audio') {
+                        statusDiv.innerText = "Agent Connected!";
+                        const audioEl = track.attach();
+                        document.body.appendChild(audioEl);
+                        attachVisualizer(track, agentFill);
+                    }
+                });
+
+                await room.connect(data.url, data.token);
+
+                // 3. Publish Mic
+                statusDiv.innerText = "Accessing Microphone...";
+                await room.localParticipant.setMicrophoneEnabled(true);
+
+                // Visualize Mic
+                const tracks = Array.from(room.localParticipant.audioTrackPublications.values());
+                if (tracks[0] && tracks[0].track) {
+                    attachVisualizer(tracks[0].track, micFill);
+                }
+
+                statusDiv.innerText = "Connected! Say 'Hello'";
+                connectBtn.style.display = 'none';
+
+            } catch (e) {
+                console.error(e);
+                statusDiv.innerText = "Error: " + e.message;
+                statusDiv.style.color = "#ff6b6b";
+                connectBtn.disabled = false;
+            }
+        };
+    </script>
+</body>
+
+</html>
