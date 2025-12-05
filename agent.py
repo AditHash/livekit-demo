@@ -55,7 +55,7 @@ async def entrypoint(ctx: JobContext):
         tts=groq.TTS(model="playai-tts", voice="Arista-PlayAI"),
         # We use VAD-only first to ensure it works. 
         # You can uncomment turn_detection later if this works.
-        # turn_detection=MultilingualModel(), 
+        turn_detection=MultilingualModel(), 
     )
 
     # 4. Debug Speech Detection
